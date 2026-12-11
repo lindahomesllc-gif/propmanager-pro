@@ -47,11 +47,74 @@ export default function TurnoverPage() {
     } else { setPaints([]); setAssets([]) }
   }, [form.property_id])
 
+  const [signed, setSigned] = useState<Record<string, string>>({})
+  const [uploadingId, setUploadingId] = useState<string | null>(null)
+
+  useEffect(() => {
+    const need = turnovers.flatMap(t => t.photo_urls || []).filter(path => !signed[path])
+    if (need.length === 0) return
+    supabase.storage.from('condition-photos').createSignedUrls(need, 3600).then(({ data }) => {
+      if (!data) return
+      setSigned(prev => {
+        const next = { ...prev }
+        data.forEach(d => { if (d.signedUrl && d.path) next[d.path] = d.signedUrl })
+        return next
+      })
+    })
+  }, [turnovers])
+
+  async function addPhotos(report, fileList) {
+    const files = Array.from(fileList || [])
+    if (files.length === 0) return
+    const { data: authData } = await supabase.auth.getUser()
+    const uid = authData?.user?.id
+    if (!uid) { alert('Please sign in again.'); return }
+    setUploadingId(report.id)
+    const paths = [...(report.photo_urls || [])]
+    const allowed = ['image/jpeg', 'image/png', 'image/webp', 'image/heic']
+    for (const file of files) {
+      if (file.size > 10 * 1024 * 1024) { alert(file.name + ' is over 10 MB and was skipped.'); continue }
+      const type = file.type || 'image/jpeg'
+      if (!allowed.includes(type)) { alert(file.name + ' is not a supported photo type.'); continue }
+      const ext = (file.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '')
+      const path = uid + '/turnover/' + report.id + '/' + Date.now() + '-' + Math.random().toString(36).slice(2, 8) + '.' + ext
+      const { error: upErr } = await supabase.storage.from('condition-photos').upload(path, file, { contentType: type, upsert: false })
+      if (upErr) { alert('Upload failed: ' + upErr.message); continue }
+      paths.push(path)
+    }
+    const { error: dbErr } = await supabase.from('condition_reports').update({ photo_urls: paths }).eq('id', report.id)
+    setUploadingId(null)
+    if (dbErr) { alert('Photos uploaded but the report could not be updated: ' + dbErr.message); return }
+    setTurnovers(prev => prev.map(r => r.id === report.id ? { ...r, photo_urls: paths } : r))
+  }
+
+  const renderPhotos = (t) => {
+    const paths = t.photo_urls || []
+    return (
+      <div style={{ marginTop: '12px' }}>
+        {paths.length > 0 && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(90px, 1fr))', gap: '6px', marginBottom: '8px' }}>
+            {paths.map(path => signed[path]
+              ? <a key={path} href={signed[path]} target="_blank" rel="noopener noreferrer"><img src={signed[path]} alt="Turnover photo" style={{ width: '100%', height: '90px', objectFit: 'cover', borderRadius: '6px' }} /></a>
+              : <div key={path} style={{ height: '90px', borderRadius: '6px', background: 'var(--bg3)' }} />)}
+          </div>
+        )}
+        <label style={{ fontSize: '12px', color: 'var(--blue)', cursor: 'pointer' }}>
+          {uploadingId === t.id ? 'Uploading...' : '+ Add photos'}
+          <input type="file" accept="image/*" multiple style={{ display: 'none' }} disabled={uploadingId === t.id} onChange={e => { addPhotos(t, e.target.files); e.target.value = '' }} />
+        </label>
+      </div>
+    )
+  }
+
   async function save() {
     setError('')
     if (!form.property_id) { setError('Please select a property'); return }
     setSaving(true)
+    const { data: authData } = await supabase.auth.getUser()
+    if (!authData?.user) { setSaving(false); setError('Please sign in again'); return }
     const { data, error: err } = await supabase.from('condition_reports').insert({
+      user_id: authData.user.id,
       property_id: form.property_id,
       tenant_id: form.tenant_id || null,
       report_type: 'move_out',
@@ -248,6 +311,7 @@ export default function TurnoverPage() {
                     </div>
                   )}
                   {t.landlord_notes && <div style={{ fontSize: '12px', color: 'var(--text2)', marginTop: '8px' }}>{t.landlord_notes}</div>}
+                  {renderPhotos(t)}
                 </div>
               )
             })}
@@ -269,6 +333,7 @@ export default function TurnoverPage() {
                     </div>
                     <span style={{ fontSize: '11px', padding: '3px 8px', borderRadius: '20px', background: 'var(--green-bg)', color: 'var(--green)', fontWeight: 600 }}>✓ Complete</span>
                   </div>
+                  {renderPhotos(t)}
                 </div>
               )
             })}
